@@ -242,7 +242,7 @@ async def on_message(m: Message, bot: Bot, session, settings: Settings):
         reason = None
         if flooding:
             reason = f"ارسال بیش از {FLOOD_LIMIT} پیام در {FLOOD_WINDOW} ثانیه (اسپم)"
-        elif chat.block_links and has_link(m):
+        elif chat.block_links and has_link(m) and not fun.lookup_waiting(m):
             reason = "ارسال لینک"
         elif chat.block_forwards and m.forward_origin is not None:
             reason = "فوروارد پیام"
