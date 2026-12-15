@@ -386,8 +386,15 @@ async def _bans_text(session, chat_id: int) -> str:
             f"🔇 <b>سکوت‌شده‌ها</b>\n{m_lines}")
 
 
+def _norm_name(s: str) -> str:
+    """نرمال‌سازی برای جستجوی اسم: ی/ک عربی، نیم‌فاصله، فاصله‌های اضافه و حروف بزرگ/کوچک."""
+    s = (s or "").replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ").replace("_", " ")
+    return " ".join(s.casefold().split())
+
+
 async def maybe_lookup(m: Message, bot: Bot, session, admin_ids) -> bool:
-    """بعد از زدن «لقب و نقش بچه‌ها»: پیام بعدیِ همان کاربر (آیدی/یوزرنیم) را می‌خواند. True یعنی مصرف شد."""
+    """بعد از زدن «لقب و نقش بچه‌ها»: پیام بعدیِ همان کاربر را می‌خواند؛ آیدی عددی، @یوزرنیم،
+    لینک t.me، منشن، یا اسم تلگرام (برای کسانی که یوزرنیم ندارند). True یعنی پیام مصرف شد."""
     key = (m.chat.id, m.from_user.id)
     exp = _lookup.get(key)
     if exp is None:
@@ -395,24 +402,69 @@ async def maybe_lookup(m: Message, bot: Bot, session, admin_ids) -> bool:
     text = (m.text or "").strip()
     if not text:
         return False
-    _lookup.pop(key, None)
-    if time.monotonic() > exp or AI_RE.match(text) or not ID_RE.match(text):
+    if time.monotonic() > exp or AI_RE.match(text) or len(text) > 60 or "\n" in text:
+        _lookup.pop(key, None)    # منقضی شده، «ai» دوباره زده شده، یا پیام معمولی گروه است
         return False
-    q = text.lstrip("@")
-    if q.isdigit():
-        t = await get_member(session, m.chat.id, int(q))
-    else:
-        t = await session.scalar(select(Member).where(
-            Member.chat_id == m.chat.id, func.lower(Member.username) == q.lower()))
-    if not t:
-        sent = await m.reply("❌ پیدا نشد؛ فقط کسانی که توی گروه فعالیت داشته‌اند ثبت شده‌اند.")
-    else:
-        role = "teacher" if t.user_id in admin_ids else t.role
-        sent = await m.reply(
-            f"🏷 <b>لقب و نقش</b>\n{LINE}\n👤 <b>{esc(t.full_name or t.user_id)}</b>\n"
-            f"🎭 نقش: {ROLE_NAME.get(role, role)}\n"
-            f"🏷 لقب: {('<b>' + esc(t.title) + '</b>') if t.title else 'ندارد'}")
-    asyncio.create_task(_delete_later(bot, m.chat.id, sent.message_id, 120))
+    _lookup.pop(key, None)
+
+    async def _say(txt: str, secs: int = 120):
+        sent_ = await m.reply(txt)
+        asyncio.create_task(_delete_later(bot, m.chat.id, sent_.message_id, secs))
+
+    target_id = None
+    for e in (m.entities or []):
+        if e.type == "text_mention" and e.user:       # منشنِ کاربرِ بدون یوزرنیم
+            target_id = e.user.id
+    mt = re.search(r"t\.me/([A-Za-z0-9_]{4,32})", text)
+    q = (mt.group(1) if mt else text).strip().lstrip("@").strip()
+
+    try:
+        found: list = []
+        if target_id is not None:
+            t = await get_member(session, m.chat.id, target_id)
+            found = [t] if t else []
+        elif q.isdigit():
+            t = await get_member(session, m.chat.id, int(q))
+            found = [t] if t else []
+        else:
+            if ID_RE.match(q):                         # اول یوزرنیم
+                t = await session.scalar(select(Member).where(
+                    Member.chat_id == m.chat.id, func.lower(Member.username) == q.lower()))
+                if t:
+                    found = [t]
+            if not found:                              # بعد اسم تلگرام (کامل یا بخشی از اسم)
+                nq = _norm_name(q)
+                if nq:
+                    rows = (await session.scalars(select(Member).where(
+                        Member.chat_id == m.chat.id, Member.full_name.is_not(None)).limit(3000))).all()
+                    cq = nq.replace(" ", "")                    # «محمدحسین» با «محمد حسین» هم پیدا شود
+                    exact = [r for r in rows if _norm_name(r.full_name).replace(" ", "") == cq]
+                    found = exact or [r for r in rows if cq in _norm_name(r.full_name).replace(" ", "")]
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception("lookup failed: %r", text)
+        await _say("⚠️ خطایی در جستجو پیش آمد؛ دوباره امتحان کن.")
+        return True
+
+    if not found:
+        await _say("❌ پیدا نشد؛ فقط کسانی که توی گروه حداقل یک پیام فرستاده‌اند ثبت شده‌اند.\n"
+                   "با @یوزرنیم، آیدی عددی یا اسم تلگرامشان (همان که در گروه دیده می‌شود) جستجو کن.")
+        return True
+    if len(found) > 1:
+        lines = "\n".join(
+            f"• {esc((r.full_name or r.user_id))[:30]}"
+            + (f" — @{esc(r.username)}" if r.username else f" — <code>{r.user_id}</code>")
+            for r in found[:8])
+        more = f"\n… و {len(found) - 8} نفر دیگر" if len(found) > 8 else ""
+        await _say(f"🔎 چند نفر پیدا شد؛ اسم کامل‌تر یا آیدی عددی/یوزرنیم بفرست:\n{lines}{more}")
+        return True
+
+    t = found[0]
+    role = "teacher" if t.user_id in admin_ids else t.role
+    await _say(
+        f"🏷 <b>لقب و نقش</b>\n{LINE}\n👤 <b>{esc(t.full_name or t.user_id)}</b>\n"
+        f"🎭 نقش: {ROLE_NAME.get(role, role)}\n"
+        f"🏷 لقب: {('<b>' + esc(t.title) + '</b>') if t.title else 'ندارد'}")
     return True
 
 
@@ -765,7 +817,7 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session, s
     if d.a == "roles":  # آیدی کاربر را می‌خواهد و بعد لقب و نقشش را می‌گوید
         _lookup[(chat_id, u.id)] = time.monotonic() + 120
         sent = await bot.send_message(
-            chat_id, f"🔎 {mention(u.id, u.full_name)} آیدی عددی یا @یوزرنیم کسی که می‌خوای لقب و نقشش رو ببینی بفرست 👇")
+            chat_id, f"🔎 {mention(u.id, u.full_name)} اسم تلگرام، @یوزرنیم یا آیدی عددیِ کسی که می‌خوای لقب و نقشش رو ببینی بفرست 👇")
         asyncio.create_task(_delete_later(bot, chat_id, sent.message_id, 120))
         await cb.answer()
         return await _drop_menu(cb)
