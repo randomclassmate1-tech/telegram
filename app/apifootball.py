@@ -80,6 +80,19 @@ def _foreign() -> dict:
     return {int(x): FOREIGN.get(int(x), "") for x in raw.replace(" ", "").split(",") if x.isdigit()}
 
 
+LEAGUE_FA = {39: "لیگ برتر انگلیس", 40: "چمپیونشیپ انگلیس", 45: "جام حذفی انگلیس", 48: "جام اتحادیهٔ انگلیس",
+             140: "لالیگا", 143: "جام حذفی اسپانیا", 135: "سری آ ایتالیا", 137: "جام حذفی ایتالیا",
+             78: "بوندسلیگا", 81: "جام حذفی آلمان", 61: "لیگ ۱ فرانسه", 66: "جام حذفی فرانسه",
+             88: "لیگ هلند", 94: "لیگ پرتغال", 203: "سوپر لیگ ترکیه", 307: "لیگ عربستان", 71: "لیگ برزیل",
+             2: "لیگ قهرمانان اروپا", 3: "لیگ اروپا", 848: "لیگ کنفرانس اروپا", 13: "لیبرتادورس",
+             17: "لیگ قهرمانان آسیا", 1: "جام جهانی", 4: "یورو", 5: "لیگ ملت‌های اروپا"}
+
+
+def foreign_names() -> str:
+    """اسم فارسی لیگ‌های خارجیِ فعال (طبق FOREIGN_LEAGUES)، هر کدام در یک خط."""
+    return "\n".join(f"▫️ {LEAGUE_FA[i]}" for i in _foreign() if i in LEAGUE_FA)
+
+
 def _fa(name: str) -> str:
     low = (name or "").lower()
     for k, v in FA:
@@ -119,7 +132,10 @@ async def _fetch_one(day: str, key: str):
                 if r.status != 200 or errs:
                     log.warning("api-football %s: %s", r.status, str(errs)[:300])
                     return None
-                return parse(data, _leagues() | set(_foreign()))
+                items = parse(data, _leagues() | set(_foreign()))
+                log.info("api-football %s: %d fixtures, %d in supported leagues",
+                         day, len(data.get("response") or []), len(items))
+                return items
     except Exception as e:  # noqa: BLE001
         log.warning("api-football failed: %s", e)
         return None

@@ -1,17 +1,26 @@
 """هواشناسی و آلودگی هوا (Open-Meteo؛ بدون کلید). نتیجهٔ هر شهر چند دقیقه کش می‌شود."""
 import logging
 import time
-from datetime import date
+from datetime import date, datetime
 
 import aiohttp
 
-from app.utils import LINE
+from app.utils import LINE, TZ
 
 log = logging.getLogger(__name__)
 
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 AIR_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 CACHE_TTL = 900  # ثانیه
+# منبع پشتیبان (بدون کلید) برای وقتی Open-Meteo جواب نمی‌دهد؛ مثلاً 429 روی IP مشترک سرور
+MET_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+MET_HEADERS = {"User-Agent": "classbot/1.0 (telegram class bot)"}   # met.no بدون این 403 می‌دهد
+# symbol_code در met.no -> کد WMO
+_MET_CODES = {"clearsky": 0, "fair": 1, "partlycloudy": 2, "cloudy": 3, "fog": 45,
+              "lightrain": 61, "rain": 63, "heavyrain": 65, "lightsleet": 66, "sleet": 66, "heavysleet": 67,
+              "lightsnow": 71, "snow": 73, "heavysnow": 75,
+              "lightrainshowers": 80, "rainshowers": 81, "heavyrainshowers": 82,
+              "lightsnowshowers": 85, "snowshowers": 85, "heavysnowshowers": 86}
 
 # (اسم شهر، عرض جغرافیایی، طول جغرافیایی)
 CITIES = [("تهران", 35.69, 51.39), ("مشهد", 36.30, 59.60), ("اصفهان", 32.65, 51.67),
@@ -67,17 +76,53 @@ def _aqi_level(aqi: float):
     return "🟤", "خطرناک"
 
 
-async def _get(url: str, params: dict):
+async def _get(url: str, params: dict, headers: dict | None = None):
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as s:
-            async with s.get(url, params=params) as r:
+            async with s.get(url, params=params, headers=headers) as r:
                 if r.status != 200:
-                    log.warning("open-meteo %s: %s %s", url, r.status, (await r.text())[:200])
+                    log.warning("weather %s: %s %s", url, r.status, (await r.text())[:200])
                     return None
                 return await r.json()
     except Exception as e:  # noqa: BLE001
         log.warning("open-meteo failed: %s", e)
         return None
+
+
+def _met_code(entry: dict):
+    """(کد WMO، روز است؟) از symbol_code."""
+    for span in ("next_1_hours", "next_6_hours", "next_12_hours"):
+        sym = ((entry["data"].get(span) or {}).get("summary") or {}).get("symbol_code")
+        if sym:
+            base = sym.split("_")[0]
+            code = 95 if "thunder" in base else _MET_CODES.get(base)
+            return code, 0 if sym.endswith("_night") else 1
+    return None, 1
+
+
+def from_met(data: dict) -> dict:
+    """پاسخ met.no را به همان قالب Open-Meteo تبدیل می‌کند."""
+    series = data["properties"]["timeseries"]
+    now = series[0]
+    det = now["data"]["instant"]["details"]
+    code, is_day = _met_code(now)
+    days: dict = {}
+    for e in series:
+        t = datetime.fromisoformat(e["time"].replace("Z", "+00:00")).astimezone(TZ)
+        d = days.setdefault(t.date().isoformat(), {"temps": [], "code": None, "dist": 99})
+        d["temps"].append(e["data"]["instant"]["details"]["air_temperature"])
+        c = _met_code(e)[0]
+        if c is not None and abs(t.hour - 12) < d["dist"]:   # وضعیت نزدیک ظهر
+            d["code"], d["dist"] = c, abs(t.hour - 12)
+    keys = sorted(days)[:4]
+    return {"source": "met",
+            "current": {"temperature_2m": det["air_temperature"], "apparent_temperature": None,
+                        "relative_humidity_2m": det["relative_humidity"],
+                        "wind_speed_10m": det["wind_speed"] * 3.6, "weather_code": code, "is_day": is_day},
+            "daily": {"time": keys, "weather_code": [days[k]["code"] for k in keys],
+                      "temperature_2m_max": [max(days[k]["temps"]) for k in keys],
+                      "temperature_2m_min": [min(days[k]["temps"]) for k in keys],
+                      "precipitation_probability_max": [None] * len(keys)}}
 
 
 def _gauge(aqi: float) -> str:
@@ -92,7 +137,8 @@ def build_text(name: str, w: dict, air: dict | None) -> str:
 
     now = "\n".join([
         f"{icon} <b>{desc}</b>",
-        f"🌡 دما: <b>{_num(cur['temperature_2m'])}°</b>  (حس واقعی {_num(cur['apparent_temperature'])}°)",
+        f"🌡 دما: <b>{_num(cur['temperature_2m'])}°</b>"
+        + (f"  (حس واقعی {_num(cur['apparent_temperature'])}°)" if cur.get("apparent_temperature") is not None else ""),
         f"💧 رطوبت: <b>{_num(cur['relative_humidity_2m'])}٪</b>",
         f"💨 سرعت باد: <b>{_num(cur['wind_speed_10m'])}</b> کیلومتر بر ساعت"])
 
@@ -120,7 +166,9 @@ def build_text(name: str, w: dict, air: dict | None) -> str:
         days.append(f"{ic} <b>{day}</b> · {txt}\n"
                     f"      🔺 بیشینه {_num(daily['temperature_2m_max'][i])}°   🔻 کمینه {_num(daily['temperature_2m_min'][i])}°{rain_s}")
 
-    foot = '🕐 <i>بروزرسانی هر ۱۵ دقیقه</i> · <a href="https://open-meteo.com/">Open-Meteo</a>'
+    url, src = (("https://www.met.no/", "MET Norway") if w.get("source") == "met"
+                else ("https://open-meteo.com/", "Open-Meteo"))
+    foot = f'🕐 <i>بروزرسانی هر ۱۵ دقیقه</i> · <a href="{url}">{src}</a>'
     return (f"🌤 <b>هواشناسی {name}</b>\n{LINE}\n\n"
             f"<b>🌡 هوای الان</b>\n<blockquote>{now}</blockquote>\n"
             f"<b>😷 آلودگی هوا</b>\n<blockquote>{air_txt}</blockquote>\n"
@@ -138,6 +186,14 @@ async def _load(idx: int):
         "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"})
     if not w or "current" not in w:
+        w = None
+        met = await _get(MET_URL, {"lat": lat, "lon": lon}, MET_HEADERS)
+        if met:
+            try:
+                w = from_met(met)
+            except (KeyError, IndexError, TypeError, ValueError) as e:
+                log.warning("met.no parse failed: %s", e)
+    if not w:
         return (c["w"], c["air"]) if c else None
     air = await _get(AIR_URL, {"latitude": lat, "longitude": lon, "timezone": "Asia/Tehran",
                                "current": "us_aqi,pm2_5,pm10"})

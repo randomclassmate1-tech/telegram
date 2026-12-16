@@ -782,7 +782,10 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session, s
                 rows.append(mk(head, "nop"))
                 rows += [[_btn(football.button_label(g, pop), AiMenu(u=0, a=f"{'fm' if use_apf else 'fq'}{g['id']}").pack(),
                                "success" if pop else None)] for g, pop in items]   # بازی محبوب: دکمهٔ سبز
-            head = "🌍 <b>فوتبال خارجی</b>"
+            names = (apifootball.foreign_names() if use_apf else "\n".join(dict.fromkeys(
+                "▫️ " + fa.COMPS.get((m.get("competition") or {}).get("code"), (m.get("competition") or {}).get("name") or "")
+                for m in (games or []) + (tom or []))))
+            head = f"🌍 <b>فوتبال خارجی</b>\n<blockquote expandable>🏆 لیگ‌ها:\n{names}</blockquote>"
         rows.append([_btn("🔙 بازگشت", AiMenu(u=d.u, a="c_fb").pack()),
                      _btn("✖️ بستن منو", AiMenu(u=d.u, a="close").pack(), "danger")])
         with suppress(TelegramAPIError):
