@@ -17,7 +17,7 @@ from app.coins import ENTRY_FEE, PRIZE, START_COINS, Wallet, get_wallet, reset_c
 from app.callbacks import CapOk, Menu
 from app.config import Settings
 from app.handlers import group as group_mod
-from app.features import (AI_GUIDE, SLEEP_TEXT, WAKE_TEXT, is_sleeping, next_wake, DEFAULT_RULES, announce_text, assignment_text, FLOOD_LIMIT, FLOOD_WINDOW, bd_markup, countdown_text, days_until_birthday,
+from app.features import (AI_GUIDE, SLEEP_TEXT, WAKE_TEXT, is_sleeping, next_wake, DEFAULT_RULES, announce_text, assignment_left, assignment_text, FLOOD_LIMIT, FLOOD_WINDOW, bd_markup, countdown_text, days_until_birthday,
                           fmt_bd, jtoday, parse_birthday, rules_text)
 from app.extras import PROXY_ICON, PROXY_OPS, Proxy, parse_proxies, proxy_label
 from app.models import Assignment, AuditLog, Birthday, Chat, ClassSlot, Countdown, Member
@@ -321,10 +321,10 @@ async def bans_view(s, chat: Chat, page: int):
 async def assignments_view(s, chat: Chat):
     rows_db = (await s.scalars(select(Assignment).where(Assignment.chat_id == chat.id, Assignment.due_at > utcnow())
                                .order_by(Assignment.due_at).limit(20))).all()
-    rows = [[btn(f"📌 {a.title[:26]}  ·  ⏳ {fmt_left(a.due_at - utcnow())}", a="asgv", c=chat.id, u=a.id)] for a in rows_db]
+    rows = [[btn(f"📌 {a.title[:26]}  ·  ⏳ {assignment_left(a.due_at)}", a="asgv", c=chat.id, u=a.id)] for a in rows_db]
     rows += [[btn("➕ تکلیف جدید", G, a="asg_new", c=chat.id)], [btn("🏠 منوی اصلی", a="home", c=chat.id)]]
     text = (f"{head('📝', 'تکالیف کلاس')}\n💬 {esc(chat.title)}\n\n"
-            + card("🔔 یادآوری خودکار ۲۴ ساعت و ۱ ساعت مانده به مهلت، در گروه ارسال می‌شود."))
+            + card("🔔 یادآوری خودکار ۵ ساعت و ۱ ساعت مانده به مهلت، در گروه ارسال می‌شود."))
     text += ("\n🎉 تکلیف بازی وجود ندارد؛ همه‌چیز مرتب است!" if not rows_db
              else f"\n📌 تکالیف باز: <b>{len(rows_db)}</b> — برای دیدن جزئیات روی هرکدام بزنید 👇")
     return text, kb(*rows)
@@ -332,10 +332,12 @@ async def assignments_view(s, chat: Chat):
 
 def assignment_view(a: Assignment):
     text = (f"{head('📝', esc(a.title))}\n\n"
-            + card(f"🗓 مهلت تحویل: {jfmt(a.due_at)}", f"⏳ زمان باقی‌مانده: <b>{fmt_left(a.due_at - utcnow())}</b>")
-            + "\n💡 پیام گروه فقط «زمان باقی‌مانده» را نشان می‌دهد.")
+            + card(f"🗓 مهلت تحویل: {jfmt(a.due_at)}", f"⏳ زمان باقی‌مانده: <b>{assignment_left(a.due_at)}</b>")
+            + "\n💡 پیام گروه فقط «زمان باقی‌مانده» را نشان می‌دهد و خودکار به‌روز می‌شود.")
     return text, kb(
-        [btn("📤 ارسال به گروه", G, a="asg_send", c=a.chat_id, u=a.id), btn("🗑 حذف", R, a="asg_del", c=a.chat_id, u=a.id)],
+        [btn("📤 ارسال", G, a="asg_send", c=a.chat_id, u=a.id),
+         btn("📌 ارسال و پین", P, a="asg_send", c=a.chat_id, u=a.id, v="1")],
+        [btn("🗑 حذف", R, a="asg_del", c=a.chat_id, u=a.id)],
         [btn("🔙 فهرست تکالیف", a="asg", c=a.chat_id)])
 
 
@@ -1405,7 +1407,7 @@ async def asg_due(m: Message, state: FSMContext, session):
     await audit(session, a.chat_id, m.from_user.id, m.from_user.full_name, "asg_new", None, a.title)
     await state.clear()
     text, markup = assignment_view(a)
-    await m.answer(f"<b>✅ تکلیف ثبت شد</b>\n\n🔔 یادآوری خودکار ۲۴ ساعت و ۱ ساعت قبل از مهلت در گروه ارسال می‌شود.\n{LINE}\n" + text,
+    await m.answer(f"<b>✅ تکلیف ثبت شد</b>\n\n🔔 یادآوری خودکار ۵ ساعت و ۱ ساعت قبل از مهلت در گروه ارسال می‌شود.\n{LINE}\n" + text,
                    reply_markup=markup)
 
 
@@ -1414,12 +1416,27 @@ async def asg_send(cb: CallbackQuery, callback_data: Menu, session, bot: Bot):
     a = await session.get(Assignment, callback_data.u)
     if not a or a.chat_id != callback_data.c:
         return await cb.answer("پیدا نشد.", show_alert=True)
+    if a.due_at <= utcnow():
+        return await cb.answer("مهلت این تکلیف تمام شده است.", show_alert=True)
+    text = assignment_text(a.title, a.due_at, header="📝 تکلیف")
     try:
-        await bot.send_message(a.chat_id, assignment_text(a.title, a.due_at - utcnow()))
+        sent = await bot.send_message(a.chat_id, text)
     except TelegramAPIError as e:
         return await cb.answer(f"❌ {e.message}"[:190], show_alert=True)
+    if a.message_id:  # پیام قبلی را پاک کن تا دو نسخه نماند
+        with suppress(TelegramAPIError):
+            await bot.delete_message(a.chat_id, a.message_id)
+    a.message_id, a.last_text = sent.message_id, text
+    pin = callback_data.v == "1"
+    note = "📌 ارسال و پین شد." if pin else "📤 در گروه ارسال شد."
+    failed = False
+    if pin:
+        try:
+            await bot.pin_chat_message(a.chat_id, sent.message_id, disable_notification=True)
+        except TelegramAPIError as e:
+            failed, note = True, f"ارسال شد ولی پین نشد: {e.message}"[:190]
     await audit(session, a.chat_id, cb.from_user.id, cb.from_user.full_name, "asg_send", None, a.title)
-    await cb.answer("📤 در گروه ارسال شد.")
+    await cb.answer(note, show_alert=failed)
 
 
 @router.callback_query(Menu.filter(F.a == "asg_del"))
@@ -1431,6 +1448,9 @@ async def asg_del(cb: CallbackQuery, callback_data: Menu, session):
     if d.v != "1":
         return await show(cb, f"<b>🗑 حذف تکلیف</b>\n\nتکلیف «{esc(a.title)}» حذف شود؟", kb(
             [btn("✅ حذف", R, a="asg_del", c=d.c, u=d.u, v="1")], [btn("↩️ انصراف", a="asgv", c=d.c, u=d.u)]))
+    if a.message_id:
+        with suppress(TelegramAPIError):
+            await cb.bot.delete_message(a.chat_id, a.message_id)
     await audit(session, d.c, cb.from_user.id, cb.from_user.full_name, "asg_del", None, a.title)
     await session.delete(a)
     await session.flush()

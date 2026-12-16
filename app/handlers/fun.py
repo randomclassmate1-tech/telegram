@@ -645,10 +645,10 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session, s
     if d.a.startswith("fi"):  # بازی ایرانیِ دستی
         g = await session.get(IranMatch, int(d.a[2:])) if d.a[2:].isdigit() else None
         return await cb.answer(iran.popup(g) if g else "این بازی دیگه وجود نداره.", show_alert=True)
-    if d.a.startswith(("fm", "fq")):  # نتیجهٔ بازی فوتبال: برای همهٔ اعضا آزاد است
+    if d.a.startswith("fm"):  # نتیجهٔ بازی فوتبال: برای همهٔ اعضا آزاد است
         if not d.a[2:].isdigit():
             return await cb.answer()
-        m = await (apifootball.foreign_match if d.a.startswith("fm") else football.match)(int(d.a[2:]))
+        m = await (apifootball.foreign_match if apifootball.enabled() else football.match)(int(d.a[2:]))
         return await cb.answer(football.popup_text(m) if m else "⚠️ الان نتیجه رو نتونستم بگیرم؛ کمی بعد دوباره بزن.",
                                show_alert=True)
     if d.a not in ("close", "coin_h", "coin_t") and u.id != d.u:  # منو فقط برای کسی که صدا زده
@@ -770,22 +770,15 @@ async def on_menu(cb: CallbackQuery, callback_data: AiMenu, bot: Bot, session, s
                 return await cb.answer("🌍 کلید سرویس فوتبال خارجی تنظیم نشده.", show_alert=True)
             games = await (apifootball.foreign_today if use_apf else football.today_matches)()
             tom = await (apifootball.foreign_tomorrow if use_apf else football.tomorrow_matches)()
-            if use_apf and games is None and football.enabled():   # API-Football جواب نداد -> football-data
-                use_apf = False
-                games = await football.today_matches()
-                tom = await football.tomorrow_matches()
             if not (games or tom):
                 return await cb.answer("⚠️ الان به سرویس فوتبال وصل نشدم؛ کمی بعد دوباره امتحان کن." if games is None
                                        else "🌍 امروز و فردا بازی‌ای توی لیگ‌های پشتیبانی‌شده نیست.", show_alert=True)
             rows = []
             for head, items in football.sections(games or [], tom or []):
                 rows.append(mk(head, "nop"))
-                rows += [[_btn(football.button_label(g, pop), AiMenu(u=0, a=f"{'fm' if use_apf else 'fq'}{g['id']}").pack(),
+                rows += [[_btn(football.button_label(g, pop), AiMenu(u=0, a=f"fm{g['id']}").pack(),
                                "success" if pop else None)] for g, pop in items]   # بازی محبوب: دکمهٔ سبز
-            names = (apifootball.foreign_names() if use_apf else "\n".join(dict.fromkeys(
-                "▫️ " + fa.COMPS.get((m.get("competition") or {}).get("code"), (m.get("competition") or {}).get("name") or "")
-                for m in (games or []) + (tom or []))))
-            head = f"🌍 <b>فوتبال خارجی</b>\n<blockquote expandable>🏆 لیگ‌ها:\n{names}</blockquote>"
+            head = "🌍 <b>فوتبال خارجی</b>"
         rows.append([_btn("🔙 بازگشت", AiMenu(u=d.u, a="c_fb").pack()),
                      _btn("✖️ بستن منو", AiMenu(u=d.u, a="close").pack(), "danger")])
         with suppress(TelegramAPIError):

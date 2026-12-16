@@ -19,6 +19,9 @@ EXTRA_COLUMNS = [
     ("class_slots", "alt", "INTEGER DEFAULT 0"),
     ("wallets", "last_daily", "VARCHAR(10)"),
     ("config_orders", "name", "VARCHAR(40)"),
+    ("assignments", "reminded_5h", "BOOLEAN DEFAULT FALSE"),
+    ("assignments", "message_id", "BIGINT"),
+    ("assignments", "last_text", "TEXT DEFAULT ''"),
 ]
 
 

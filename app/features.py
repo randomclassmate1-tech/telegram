@@ -116,11 +116,27 @@ def announce_text(body: str) -> str:
     return f"📢📢 <b>اطلاعیه</b> 📢📢\n{BIG_LINE}\n\n{body}"
 
 
-def assignment_text(title: str, left, header: str = "📝 تکلیف جدید") -> str:
-    """پیام تکلیف در گروه (ارسال دستی و یادآوری خودکار)."""
+def assignment_left(due_at, now=None) -> str:
+    """۲۴ ساعت یا بیشتر: فقط تعداد روزِ تقویمی (وقت تهران)؛ کمتر از آن: ساعت و دقیقه."""
+    now = now or utcnow()
+    left = due_at - now
+    if left < timedelta(days=1):
+        return fmt_left(left)
+    due_d = due_at.replace(tzinfo=timezone.utc).astimezone(TZ).date()
+    today_d = now.replace(tzinfo=timezone.utc).astimezone(TZ).date()
+    return f"{(due_d - today_d).days} روز"
+
+
+def assignment_text(title: str, due_at, header: str = "📝 تکلیف جدید", now=None) -> str:
+    """پیام تکلیف در گروه (پیام زنده و یادآوری خودکار)."""
+    now = now or utcnow()
+    if due_at <= now:
+        header, status = "⌛ مهلت تمام شد", "✅ مهلت تحویل این تکلیف به پایان رسید."
+    else:
+        status = f"⏳ زمان باقی‌مانده: <b>{assignment_left(due_at, now)}</b>"
     return (f"🚨 <b>{header}</b> 🚨\n{BIG_LINE}\n\n"
             f"📚 <b>{esc(title)}</b>\n\n"
-            f"⏳ زمان باقی‌مانده: <b>{fmt_left(left)}</b>\n{BIG_LINE}")
+            f"{status}\n{BIG_LINE}")
 
 
 def countdown_text(cd, now=None):

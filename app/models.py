@@ -50,7 +50,10 @@ class Assignment(Base):
     chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
     title: Mapped[str] = mapped_column(String(200))
     due_at: Mapped[datetime] = mapped_column(DateTime)
-    reminded_24h: Mapped[bool] = mapped_column(Boolean, default=False)
+    reminded_24h: Mapped[bool] = mapped_column(Boolean, default=False)  # دیگر استفاده نمی‌شود؛ برای سازگاری با دیتابیس قبلی
+    reminded_5h: Mapped[bool] = mapped_column(Boolean, default=False)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # پیام زندهٔ تکلیف در گروه
+    last_text: Mapped[str] = mapped_column(Text, default="")
     reminded_1h: Mapped[bool] = mapped_column(Boolean, default=False)
     created_by: Mapped[int] = mapped_column(BigInteger, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

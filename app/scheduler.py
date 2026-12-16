@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 
 async def remind(bot: Bot) -> None:
-    """یادآوری تکالیف؛ وضعیت در دیتابیس است و بعد از ری‌استارت تکراری نمی‌شود."""
+    """یادآوری تکالیف (۵ ساعت و ۱ ساعت مانده)؛ وضعیت در دیتابیس است و بعد از ری‌استارت تکراری نمی‌شود."""
     async with db.Session() as s:
         now = utcnow()
         rows = (await s.scalars(select(Assignment).where(Assignment.due_at > now))).all()
@@ -31,15 +31,45 @@ async def remind(bot: Bot) -> None:
             label = None
             if left <= timedelta(hours=1) and not a.reminded_1h:
                 label = "⏰ کمتر از ۱ ساعت تا مهلت تحویل"
-                a.reminded_1h = a.reminded_24h = True
-            elif left <= timedelta(hours=24) and not a.reminded_24h:
-                label = "🔔 کمتر از ۲۴ ساعت تا مهلت تحویل"
-                a.reminded_24h = True
+                a.reminded_1h = a.reminded_5h = True
+            elif left <= timedelta(hours=5) and not a.reminded_5h:
+                label = "🔔 کمتر از ۵ ساعت تا مهلت تحویل"
+                a.reminded_5h = True
             if label:
                 try:
-                    await bot.send_message(a.chat_id, assignment_text(a.title, left, header=label))
+                    await bot.send_message(a.chat_id, assignment_text(a.title, a.due_at, header=label))
                 except TelegramAPIError as e:
                     log.warning("reminder failed for chat %s: %s", a.chat_id, e)
+        await s.commit()
+
+
+async def update_assignments(bot: Bot) -> None:
+    """همان پیامِ ارسال‌شدهٔ تکلیف را به‌روز می‌کند (متن فقط وقتی تغییر کند ویرایش می‌شود)."""
+    async with db.Session() as s:
+        rows = (await s.scalars(select(Assignment).where(Assignment.message_id.is_not(None)))).all()
+        for a in rows:
+            now = utcnow()
+            finished = a.due_at <= now
+            text = assignment_text(a.title, a.due_at, header="📝 تکلیف", now=now)
+            mid = a.message_id
+            if text != a.last_text:
+                try:
+                    await bot.edit_message_text(text, chat_id=a.chat_id, message_id=mid)
+                    a.last_text = text
+                except TelegramBadRequest as e:
+                    if "not modified" in str(e):
+                        a.last_text = text
+                    else:
+                        log.warning("assignment %s edit failed: %s", a.id, e)
+                        a.message_id = None  # پیام حذف شده؛ دیگر به‌روز نمی‌شود
+                        continue
+                except TelegramAPIError as e:
+                    log.warning("assignment %s edit failed: %s", a.id, e)
+                    continue  # دقیقهٔ بعد دوباره تلاش می‌شود
+            if finished:
+                with suppress(TelegramAPIError):
+                    await bot.unpin_chat_message(a.chat_id, mid)
+                a.message_id = None
         await s.commit()
 
 
@@ -216,6 +246,7 @@ async def class_reminder(bot: Bot) -> None:
 def start(bot: Bot) -> AsyncIOScheduler:
     sched = AsyncIOScheduler(timezone="UTC")
     sched.add_job(remind, "interval", minutes=1, args=[bot], max_instances=1, coalesce=True)
+    sched.add_job(update_assignments, "interval", minutes=1, args=[bot], max_instances=1, coalesce=True)
     sched.add_job(wake_up, "interval", minutes=1, args=[bot], max_instances=1, coalesce=True)
     sched.add_job(update_countdowns, "interval", minutes=5, args=[bot], max_instances=1, coalesce=True)
     sched.add_job(congratulate, "interval", minutes=10, args=[bot], max_instances=1, coalesce=True)
