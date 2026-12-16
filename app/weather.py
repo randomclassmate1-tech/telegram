@@ -72,7 +72,7 @@ async def _get(url: str, params: dict):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as s:
             async with s.get(url, params=params) as r:
                 if r.status != 200:
-                    log.warning("open-meteo %s: %s", url, r.status)
+                    log.warning("open-meteo %s: %s %s", url, r.status, (await r.text())[:200])
                     return None
                 return await r.json()
     except Exception as e:  # noqa: BLE001

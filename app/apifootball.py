@@ -132,7 +132,7 @@ async def _fetch(day: str):
         if left is not None and left <= MIN_REMAINING:
             continue
         res = await _fetch_one(day, key)
-        if res is not _QUOTA:
+        if res is not _QUOTA and res is not None:   # خطای یک کلید (مسدود/نامعتبر) -> کلید بعدی
             return res
     return None
 
